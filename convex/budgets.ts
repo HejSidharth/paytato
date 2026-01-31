@@ -1,0 +1,166 @@
+import { mutation, query } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { budgetPeriod } from "./schema";
+import { getOrganizationForUser, getOrganizationForUserOrNull } from "./lib/organization";
+
+export const listBudgets = query({
+  args: {},
+  handler: async (ctx: any) => {
+    const { org } = await getOrganizationForUserOrNull(ctx);
+    if (!org) {
+      return [];
+    }
+    return await ctx.db
+      .query("budgets")
+      .withIndex("by_org", (q: any) => q.eq("orgId", org._id))
+      .collect();
+  },
+});
+
+export const createBudget = mutation({
+  args: {
+    name: v.string(),
+    limitAmountCents: v.number(),
+    limitPeriod: budgetPeriod,
+    currency: v.string(),
+  },
+  handler: async (
+    ctx: any,
+    args: {
+      name: string;
+      limitAmountCents: number;
+      limitPeriod: "daily" | "weekly" | "monthly" | "total";
+      currency: string;
+    },
+  ) => {
+    const { org } = await getOrganizationForUser(ctx);
+    const now = Date.now();
+    const trimmedName = args.name.trim();
+    const currency = args.currency.toUpperCase();
+
+    if (!trimmedName) {
+      throw new ConvexError("Budget name is required");
+    }
+
+    if (args.limitAmountCents <= 0) {
+      throw new ConvexError("Budget limit must be greater than 0");
+    }
+
+    if (currency.length !== 3) {
+      throw new ConvexError("Currency must be a 3-letter code");
+    }
+
+    const budgetId = await ctx.db.insert("budgets", {
+      orgId: org._id,
+      name: trimmedName,
+      limitAmountCents: args.limitAmountCents,
+      limitPeriod: args.limitPeriod,
+      currency,
+      spentAmountCents: 0,
+      holdAmountCents: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return { budgetId };
+  },
+});
+
+export const updateBudget = mutation({
+  args: {
+    budgetId: v.id("budgets"),
+    name: v.optional(v.string()),
+    limitAmountCents: v.optional(v.number()),
+    limitPeriod: v.optional(budgetPeriod),
+    currency: v.optional(v.string()),
+  },
+  handler: async (
+    ctx: any,
+    args: {
+      budgetId: string;
+      name?: string;
+      limitAmountCents?: number;
+      limitPeriod?: "daily" | "weekly" | "monthly" | "total";
+      currency?: string;
+    },
+  ) => {
+    const { org } = await getOrganizationForUser(ctx);
+    const budget = await ctx.db.get(args.budgetId);
+
+    if (!budget || budget.orgId !== org._id) {
+      throw new ConvexError("Budget not found");
+    }
+
+    const updates: Record<string, unknown> = {
+      updatedAt: Date.now(),
+    };
+
+    if (args.name !== undefined) {
+      const trimmedName = args.name.trim();
+      if (!trimmedName) {
+        throw new ConvexError("Budget name is required");
+      }
+      updates.name = trimmedName;
+    }
+
+    if (args.limitAmountCents !== undefined) {
+      if (args.limitAmountCents <= 0) {
+        throw new ConvexError("Budget limit must be greater than 0");
+      }
+      updates.limitAmountCents = args.limitAmountCents;
+    }
+
+    if (args.limitPeriod !== undefined) {
+      updates.limitPeriod = args.limitPeriod;
+    }
+
+    if (args.currency !== undefined) {
+      const currency = args.currency.toUpperCase();
+      if (currency.length !== 3) {
+        throw new ConvexError("Currency must be a 3-letter code");
+      }
+      updates.currency = currency;
+    }
+
+    await ctx.db.patch(budget._id, updates);
+    return await ctx.db.get(budget._id);
+  },
+});
+
+export const deleteBudget = mutation({
+  args: {
+    budgetId: v.id("budgets"),
+  },
+  handler: async (ctx: any, args: { budgetId: string }) => {
+    const { org } = await getOrganizationForUser(ctx);
+    const budget = await ctx.db.get(args.budgetId);
+
+    if (!budget || budget.orgId !== org._id) {
+      throw new ConvexError("Budget not found");
+    }
+
+    // Check if budget has any active holds
+    if (budget.holdAmountCents > 0) {
+      throw new ConvexError("Cannot delete budget with active holds");
+    }
+
+    // Check if budget is the default
+    if (org.defaultBudgetId === budget._id) {
+      throw new ConvexError("Cannot delete the default budget. Set a different default first.");
+    }
+
+    // Check if any agents are using this budget
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_org", (q: any) => q.eq("orgId", org._id))
+      .collect();
+    
+    const agentsUsingBudget = agents.filter((agent: any) => agent.budgetId === budget._id);
+    if (agentsUsingBudget.length > 0) {
+      throw new ConvexError(`Cannot delete budget. ${agentsUsingBudget.length} agent(s) are using it.`);
+    }
+
+    await ctx.db.delete(budget._id);
+    return { status: "deleted" };
+  },
+});
