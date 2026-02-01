@@ -37,6 +37,12 @@ export function generateApprovalToken() {
   return `apt_${uint8ArrayToBase64Url(array)}`;
 }
 
+export function generateRunId() {
+  const array = new Uint8Array(16);
+  crypto.getRandomValues(array);
+  return `run_${uint8ArrayToBase64Url(array)}`;
+}
+
 export function hashString(value: string) {
   return syncHash(value);
 }

@@ -1,7 +1,28 @@
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
 import { hashString } from "./lib/crypto";
 import { releaseHold } from "./lib/holds";
+
+export const getApprovalById = query({
+  args: {
+    approvalId: v.id("approvals"),
+  },
+  handler: async (ctx: any, args: { approvalId: string }) => {
+    const approval = await ctx.db.get(args.approvalId);
+    if (!approval) {
+      return null;
+    }
+    return {
+      _id: approval._id,
+      intentId: approval.intentId,
+      decision: approval.decision,
+      decidedAt: approval.decidedAt,
+      expiresAt: approval.expiresAt,
+      requestedAt: approval.requestedAt,
+    };
+  },
+});
 
 export const getIntentSummaryByToken = query({
   args: {
@@ -81,6 +102,18 @@ export const recordDecision = mutation({
           errorMessage: "Approval request expired",
           updatedAt: Date.now(),
         });
+
+        // Auto-complete agent run when intent expires
+        if (intent.agentId && intent.agentRunId) {
+          const agent = await ctx.db.get(intent.agentId);
+          if (agent && agent.currentRunId === intent.agentRunId && agent.currentRunStatus !== "completed") {
+            await ctx.db.patch(agent._id, {
+              currentRunStatus: "completed",
+              currentRunCompletedAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+          }
+        }
       }
 
       return { status: "expired" };
@@ -96,14 +129,59 @@ export const recordDecision = mutation({
       throw new ConvexError("Intent not found");
     }
 
+    // Path: internal.internal.webhooks because file is at convex/internal/webhooks.ts
+    const webhooks = (internal as any).internal.webhooks;
+
     if (args.decision === "approved") {
       await ctx.db.patch(intent._id, {
         status: "approved",
         updatedAt: Date.now(),
       });
+
+      // Send webhook to agent if callback URL exists
+      if (intent.callbackUrl) {
+        await ctx.scheduler.runAfter(
+          0,
+          webhooks.sendApprovalWebhook,
+          {
+            intentId: intent._id,
+            callbackUrl: intent.callbackUrl,
+            decision: "approved",
+            externalId: intent.externalId,
+            agentId: intent.agentId,
+          },
+        );
+
+        // Schedule acknowledgment timeout (3 minutes = 180000ms)
+        await ctx.scheduler.runAfter(
+          0,
+          webhooks.scheduleAcknowledgmentTimeout,
+          {
+            intentId: intent._id,
+            delayMs: 180000,
+          },
+        );
+      }
+
+      // Audit log
+      await ctx.runMutation((internal as any).audit.recordAuditEvent, {
+        orgId: intent.orgId,
+        actorType: "user",
+        actorId: approval.requestedUserId,
+        eventType: "payment_intent_approved",
+        details: {
+          intentId: intent._id,
+          externalId: intent.externalId,
+          amountCents: intent.totalAmountCents,
+          currency: intent.currency,
+          autoApproved: false,
+        },
+      });
+
       return { status: "approved" };
     }
 
+    // Rejected
     if (intent.budgetHoldId) {
       await releaseHold(ctx, intent.budgetHoldId, Date.now());
     }
@@ -114,6 +192,48 @@ export const recordDecision = mutation({
       errorMessage: "Approval rejected",
       updatedAt: Date.now(),
     });
+
+    // Audit log
+    await ctx.runMutation((internal as any).audit.recordAuditEvent, {
+      orgId: intent.orgId,
+      actorType: "user",
+      actorId: approval.requestedUserId,
+      eventType: "payment_intent_rejected",
+      details: {
+        intentId: intent._id,
+        externalId: intent.externalId,
+        amountCents: intent.totalAmountCents,
+        currency: intent.currency,
+      },
+    });
+
+    // Auto-complete agent run when intent is rejected
+    if (intent.agentId && intent.agentRunId) {
+      const agent = await ctx.db.get(intent.agentId);
+      if (agent && agent.currentRunId === intent.agentRunId && agent.currentRunStatus !== "completed") {
+        await ctx.db.patch(agent._id, {
+          currentRunStatus: "completed",
+          currentRunCompletedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
+    // Send webhook to agent if callback URL exists
+    if (intent.callbackUrl) {
+      await ctx.scheduler.runAfter(
+        0,
+        webhooks.sendApprovalWebhook,
+        {
+          intentId: intent._id,
+          callbackUrl: intent.callbackUrl,
+          decision: "rejected",
+          externalId: intent.externalId,
+          agentId: intent.agentId,
+          reason: "Payment request was rejected by approver",
+        },
+      );
+    }
 
     return { status: "rejected" };
   },

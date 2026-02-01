@@ -61,7 +61,7 @@ function PageSectionTitle({ children, className }: PageSectionTitleProps) {
   return (
     <h2
       className={cn(
-        "text-lg font-semibold tracking-tight text-[var(--foreground)]",
+        "font-serif text-lg font-semibold tracking-tight text-[var(--foreground)]",
         className
       )}
     >

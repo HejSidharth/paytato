@@ -1,0 +1,36 @@
+{
+  "name": "@paytato/agent-sdk",
+  "version": "1.0.0",
+  "description": "Paytato Agent SDK for secure payment handling",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest"
+  },
+  "dependencies": {
+    "tweetnacl": "^1.0.3",
+    "tweetnacl-util": "^0.15.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "playwright": "^1.40.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  },
+  "peerDependencies": {
+    "playwright": "^1.40.0"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "keywords": [
+    "paytato",
+    "payment",
+    "agent",
+    "encryption",
+    "vault"
+  ],
+  "license": "MIT"
+}

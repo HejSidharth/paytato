@@ -6,12 +6,22 @@ import { api } from "@/convex/_generated/api";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { format } from "date-fns";
+import { FileText } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
+import { generateRequestPDF } from "@/lib/export-pdf";
 
 type IntentDetailData = {
   _id: string;
@@ -52,14 +62,14 @@ type IntentDetailData = {
 
 const statusConfig: Record<
   string,
-  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
+  { label: string; variant: "default" | "secondary" | "destructive" | "outline" | "success" }
 > = {
   received: { label: "Received", variant: "secondary" },
   verifying_link: { label: "Verifying", variant: "outline" },
   policy_check: { label: "Policy Check", variant: "outline" },
   budget_hold: { label: "Budget Hold", variant: "outline" },
   awaiting_approval: { label: "Awaiting Approval", variant: "secondary" },
-  approved: { label: "Approved", variant: "default" },
+  approved: { label: "Approved", variant: "success" },
   executing_payment: { label: "Executing", variant: "outline" },
   payment_success: { label: "Payment Success", variant: "default" },
   payment_failed: { label: "Payment Failed", variant: "destructive" },
@@ -100,48 +110,70 @@ export function RequestDetail({ intentId }: { intentId: string }) {
     | undefined;
 
   if (org === undefined || intent === undefined) {
-    return <RequestDetailSkeleton />;
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 animate-pulse text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Loading...</EmptyTitle>
+          <EmptyDescription>Loading request details.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
   }
 
   if (!intentId) {
     return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-lg font-semibold">Missing request ID</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            No request ID was provided.
-          </p>
-        </div>
-      </div>
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Missing request ID</EmptyTitle>
+          <EmptyDescription>No request ID was provided.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button asChild variant="outline">
+            <Link href="/requests">Back to requests</Link>
+          </Button>
+        </EmptyContent>
+      </Empty>
     );
   }
 
   if (org === null) {
     return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-lg font-semibold">Setting up workspace...</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Creating your organization record.
-          </p>
-        </div>
-      </div>
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Setting up workspace...</EmptyTitle>
+          <EmptyDescription>Creating your organization record.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
   if (intent === null) {
     return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-lg font-semibold">Request not found</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            The request you're looking for doesn't exist or has been deleted.
-          </p>
-          <Button className="mt-4" asChild>
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Request not found</EmptyTitle>
+          <EmptyDescription>
+            The request you&apos;re looking for doesn&apos;t exist or has been deleted.
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button asChild>
             <Link href="/requests">Back to requests</Link>
           </Button>
-        </div>
-      </div>
+        </EmptyContent>
+      </Empty>
     );
   }
 
@@ -174,6 +206,15 @@ export function RequestDetail({ intentId }: { intentId: string }) {
     }
   };
 
+  const handleExport = () => {
+    generateRequestPDF(
+      intent,
+      verification ?? undefined,
+      hold ?? undefined
+    );
+    toast.success("Export generated");
+  };
+
   return (
     <div className="space-y-6">
       {/* Deleted Banner */}
@@ -192,7 +233,7 @@ export function RequestDetail({ intentId }: { intentId: string }) {
             <span className="mx-2">/</span>
             <span className="text-foreground">{intent.externalId || intent._id.slice(0, 8)}</span>
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+          <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight">
             {intent.merchantName || "Unknown merchant"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -200,6 +241,9 @@ export function RequestDetail({ intentId }: { intentId: string }) {
           </p>
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={handleExport}>
+            Export
+          </Button>
           <Button variant="outline" size="sm" asChild>
             <Link href="/requests">Back</Link>
           </Button>

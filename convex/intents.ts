@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
 import { paymentLinkType } from "./schema";
 import { generateApprovalToken, hashString } from "./lib/crypto";
-import { releaseHold } from "./lib/holds";
+import { releaseHold, convertHoldToSpend } from "./lib/holds";
 import { evaluatePolicy } from "./lib/policy";
 import { getOrganizationForUser, getOrganizationForUserOrNull } from "./lib/organization";
 import { verifyPaymentLink } from "./lib/verification";
@@ -70,6 +70,7 @@ export const createIntentFromAgent = mutation({
     orgId: v.id("organizations"),
     agentId: v.id("agents"),
     externalId: v.string(),
+    agentRunId: v.optional(v.string()),
     items: v.array(intentItemValidator),
     totalAmountCents: v.number(),
     currency: v.string(),
@@ -136,6 +137,7 @@ export const createIntentFromAgent = mutation({
       agentId: args.agentId,
       externalId: args.externalId,
       status: "received",
+      agentRunId: args.agentRunId,
       items: args.items,
       totalAmountCents: args.totalAmountCents,
       currency,
@@ -148,6 +150,27 @@ export const createIntentFromAgent = mutation({
       createdAt: now,
       updatedAt: now,
     });
+
+    if (args.agentRunId) {
+      const agent = await ctx.db.get(args.agentId);
+      if (agent) {
+        const hasActiveRun =
+          agent.currentRunStatus && agent.currentRunStatus !== "completed";
+        const runIdMatches =
+          !agent.currentRunId || agent.currentRunId === args.agentRunId;
+
+        if (!hasActiveRun || runIdMatches) {
+          await ctx.db.patch(agent._id, {
+            currentRunId: args.agentRunId,
+            currentRunStatus: "request_submitted",
+            currentRunRequestedAt: now,
+            currentRunIntentId: intentId,
+            currentRunStartedAt: agent.currentRunStartedAt ?? now,
+            updatedAt: now,
+          });
+        }
+      }
+    }
 
     await ctx.scheduler.runAfter(0, internalAny.intents.processIntent, {
       intentId,
@@ -338,6 +361,9 @@ export const processIntent = internalMutation({
         approvers.find((user: any) => user.role === "admin") ??
         approvers[0];
 
+      console.log("[processIntent] Found approvers:", approvers.length);
+      console.log("[processIntent] Selected approver:", approver?._id, "email:", approver?.email);
+
       const approvalId = await ctx.db.insert("approvals", {
         intentId: intent._id,
         approvalTokenHash,
@@ -374,6 +400,37 @@ export const processIntent = internalMutation({
           approvalId,
         },
       );
+
+      // Audit log
+      await ctx.runMutation((internal as any).audit.recordAuditEvent, {
+        orgId: org._id,
+        actorType: "agent",
+        actorId: intent.agentId,
+        eventType: "payment_intent_created",
+        details: {
+          intentId: intent._id,
+          externalId: intent.externalId,
+          amountCents: intent.totalAmountCents,
+          currency: intent.currency,
+          merchantName: intent.merchantName,
+          merchantDomain: intent.merchantDomain,
+        },
+      });
+    } else if (nextStatus === "approved") {
+      // Auto-approved by policy
+      await ctx.runMutation((internal as any).audit.recordAuditEvent, {
+        orgId: org._id,
+        actorType: "system",
+        eventType: "payment_intent_approved",
+        details: {
+          intentId: intent._id,
+          externalId: intent.externalId,
+          amountCents: intent.totalAmountCents,
+          currency: intent.currency,
+          autoApproved: true,
+          policyDecision: policy.decision,
+        },
+      });
     }
 
     return { status: nextStatus };
@@ -417,5 +474,140 @@ export const deleteIntent = mutation({
     });
 
     return { status: "deleted" };
+  },
+});
+
+export const bulkDeleteIntents = mutation({
+  args: {
+    intentIds: v.array(v.id("paymentIntents")),
+  },
+  handler: async (ctx: any, args: { intentIds: string[] }) => {
+    const { identity, org } = await getOrganizationForUser(ctx);
+    const now = Date.now();
+
+    // Limit to 50 at once to prevent accidents
+    if (args.intentIds.length > 50) {
+      throw new ConvexError("Cannot delete more than 50 requests at once");
+    }
+
+    if (args.intentIds.length === 0) {
+      return { deleted: 0, skipped: 0 };
+    }
+
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_clerk_user_id", (q: any) =>
+        q.eq("clerkUserId", identity.subject),
+      )
+      .first();
+
+    let deleted = 0;
+    let skipped = 0;
+
+    for (const intentId of args.intentIds) {
+      const intent = await ctx.db.get(intentId);
+
+      // Skip if not found, wrong org, or already deleted
+      if (!intent || intent.orgId !== org._id) {
+        skipped++;
+        continue;
+      }
+
+      if (intent.deletedAt) {
+        skipped++;
+        continue;
+      }
+
+      // Release budget hold if exists
+      if (intent.budgetHoldId) {
+        await releaseHold(ctx, intent.budgetHoldId, now);
+      }
+
+      // Mark as deleted
+      await ctx.db.patch(intent._id, {
+        status: "cancelled",
+        errorCode: "DELETED",
+        errorMessage: "Intent deleted by admin",
+        deletedAt: now,
+        deletedByUserId: user?._id,
+        updatedAt: now,
+      });
+
+      deleted++;
+    }
+
+    return { deleted, skipped };
+  },
+});
+
+export const acknowledgeIntent = internalMutation({
+  args: {
+    intentId: v.id("paymentIntents"),
+    metadata: v.optional(v.any()),
+  },
+  handler: async (ctx: any, args: { intentId: string; metadata?: unknown }) => {
+    const intent = await ctx.db.get(args.intentId);
+    
+    if (!intent) {
+      throw new ConvexError("Intent not found");
+    }
+
+    // Idempotent: if already acknowledged, return success
+    if (intent.acknowledgedAt) {
+      return { 
+        status: "already_acknowledged", 
+        intentId: args.intentId,
+        spentAmountCents: intent.totalAmountCents 
+      };
+    }
+
+    // Can only acknowledge approved intents
+    if (intent.status !== "approved") {
+      throw new ConvexError(`Cannot acknowledge intent with status: ${intent.status}`);
+    }
+
+    // Convert hold to actual spend
+    if (intent.budgetHoldId) {
+      await convertHoldToSpend(ctx, intent.budgetHoldId, Date.now());
+    }
+
+    // Update intent status
+    await ctx.db.patch(args.intentId, {
+      status: "payment_success",
+      acknowledgedAt: Date.now(),
+      acknowledgmentMetadata: args.metadata,
+      updatedAt: Date.now(),
+    });
+
+    // Create ledger entry for the spend
+    await ctx.db.insert("ledgerEntries", {
+      orgId: intent.orgId,
+      intentId: args.intentId,
+      type: "spend",
+      amountCents: intent.totalAmountCents,
+      currency: intent.currency,
+      createdAt: Date.now(),
+    });
+
+    // Audit log
+    await ctx.runMutation((internal as any).audit.recordAuditEvent, {
+      orgId: intent.orgId,
+      actorType: "agent",
+      actorId: intent.agentId,
+      eventType: "payment_intent_completed",
+      details: {
+        intentId: intent._id,
+        externalId: intent.externalId,
+        amountCents: intent.totalAmountCents,
+        currency: intent.currency,
+        metadata: args.metadata,
+      },
+    });
+
+    return {
+      status: "acknowledged",
+      intentId: args.intentId,
+      spentAmountCents: intent.totalAmountCents
+    };
   },
 });

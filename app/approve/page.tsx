@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
+import { PageHeader } from "@/components/patterns/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { AlertTriangle, CheckCircle2, Clock } from "lucide-react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
 
 type ApprovalState =
   | { status: "idle" }
@@ -75,23 +76,19 @@ export default function ApprovePage() {
     : "";
 
   return (
-    <div className="min-h-screen bg-background px-6 py-16">
-      <div className="mx-auto max-w-xl">
-        <Card>
-          <CardHeader className="space-y-2">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-muted">
-                <Clock className="h-5 w-5 text-muted-foreground" />
-              </div>
-              <div>
-                <CardTitle>Approval request</CardTitle>
-                <p className="text-sm text-muted-foreground">
-                  Review the payment details and respond.
-                </p>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-6">
+    <div className="space-y-6">
+      <PageHeader>
+        <PageHeader.Title>Approval request</PageHeader.Title>
+        <PageHeader.Description>
+          Review the payment details and respond.
+        </PageHeader.Description>
+      </PageHeader>
+
+      <Card className="max-w-2xl">
+        <CardHeader>
+          <CardTitle className="text-lg font-medium">Payment request</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-6">
             {intentSummary === undefined && (
               <p className="text-sm text-muted-foreground">Loading request…</p>
             )}
@@ -163,12 +160,11 @@ export default function ApprovePage() {
               </div>
             )}
 
-            <p className="text-xs text-muted-foreground">
-              This link expires in 30 minutes.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
+          <p className="text-xs text-muted-foreground">
+            This link expires in 30 minutes.
+          </p>
+        </CardContent>
+      </Card>
     </div>
   );
 }

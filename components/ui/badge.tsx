@@ -26,7 +26,7 @@ const badgeVariants = cva(
       variant: {
         default: "border-transparent bg-[var(--surface-200)] text-[var(--foreground)] hover:bg-[var(--surface-300)]",
         secondary: "border-transparent bg-transparent text-[var(--foreground-muted)] hover:text-[var(--foreground)]",
-        success: "border-transparent bg-[var(--brand-200)] text-[var(--brand-600)] hover:bg-[var(--brand-300)]",
+        success: "border-transparent bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-900/50",
         warning: "border-transparent bg-[var(--warning-200)] text-[var(--warning)] hover:bg-[var(--warning-300)]",
         destructive: "border-transparent bg-[var(--destructive-200)] text-destructive hover:bg-[var(--destructive-300)]",
         outline: "border-[var(--border-strong)] text-[var(--foreground)] hover:bg-[var(--surface-100)]",

@@ -182,9 +182,24 @@ RESEND_API_KEY=
 RESEND_FROM=
 APP_URL=
 NEXT_PUBLIC_APP_URL=
+KEYWORDS_AI_API_KEY=
 ```
 
+- **KEYWORDS_AI_API_KEY** (Convex): Optional. When set, the dashboard can pull per-agent LLM metrics from Keywords AI (logs summary API). Set in Convex dashboard (Settings → Environment Variables). Agents must log to Keywords AI with `customer_identifier` set to the Paytato agent ID for metrics to appear per agent.
+
 Add Stripe/Vapi vars in later phases.
+
+## Payfill Encryption (MVP)
+
+Card data is encrypted in the browser using X25519-XSalsa20-Poly1305 before it reaches Paytato.
+The public key is hardcoded for MVP in `lib/payfill-crypto.ts`.
+
+```
+PAYFILL_PUBLIC_KEY=Pb0-r92Br2e2oAoZ9BVpx_l28IN9N8pbXjpkub6F_2o
+PAYFILL_PRIVATE_KEY=UEc19-t9jIQL4hK9rN5WU4VlbNxeTlddpfGT0eCD-5g
+```
+
+Keep the private key in Payfill only. Paytato never uses or stores it.
 
 ## Roadmap (Next Phases)
 

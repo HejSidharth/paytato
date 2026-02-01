@@ -124,7 +124,7 @@ function PageHeaderTitle({
     <div className="flex items-center gap-3">
       <h1
         className={cn(
-          "text-2xl font-semibold tracking-tight text-[var(--foreground)]",
+          "font-serif text-2xl font-semibold tracking-tight text-[var(--foreground)]",
           className
         )}
       >

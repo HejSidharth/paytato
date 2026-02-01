@@ -6,13 +6,22 @@ import { useMutation, useQuery } from "convex/react";
 import type { Id } from "@/convex/_generated/dataModel";
 import { api } from "@/convex/_generated/api";
 import { format } from "date-fns";
+import { FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
+import { generateRequestsListPDF } from "@/lib/export-pdf";
 import {
   Dialog,
   DialogContent,
@@ -61,14 +70,14 @@ type SortOrder = "asc" | "desc";
 
 const statusConfig: Record<
   string,
-  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
+  { label: string; variant: "default" | "secondary" | "destructive" | "outline" | "success" }
 > = {
   received: { label: "Received", variant: "secondary" },
   verifying_link: { label: "Verifying", variant: "outline" },
   policy_check: { label: "Policy Check", variant: "outline" },
   budget_hold: { label: "Budget Hold", variant: "outline" },
   awaiting_approval: { label: "Awaiting Approval", variant: "secondary" },
-  approved: { label: "Approved", variant: "default" },
+  approved: { label: "Approved", variant: "success" },
   executing_payment: { label: "Executing", variant: "outline" },
   payment_success: { label: "Payment Success", variant: "default" },
   payment_failed: { label: "Payment Failed", variant: "destructive" },
@@ -82,30 +91,19 @@ export function RequestsView() {
     | IntentSummary[]
     | undefined;
   const deleteIntent = useMutation(api.intents.deleteIntent);
+  const bulkDeleteIntents = useMutation(api.intents.bulkDeleteIntents);
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [isDeleteOpen, setIsDeleteOpen] = React.useState(false);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = React.useState(false);
+  const [isDeleting, setIsDeleting] = React.useState(false);
   const [selectedIntent, setSelectedIntent] = React.useState<IntentSummary | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [sortField, setSortField] = React.useState<SortField>("createdAt");
   const [sortOrder, setSortOrder] = React.useState<SortOrder>("desc");
   const [selectedRows, setSelectedRows] = React.useState<Set<string>>(new Set());
 
-  if (org === undefined) {
-    return <RequestsSkeleton />;
-  }
-
-  if (org === null) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-lg font-semibold">Setting up workspace...</h2>
-          <p className="mt-2 text-sm text-muted-foreground">Creating your organization record.</p>
-        </div>
-      </div>
-    );
-  }
-
+  // All useMemo hooks must be called before any conditional returns
   const filteredIntents = React.useMemo(() => {
     let result = [...(intents ?? [])];
 
@@ -141,6 +139,40 @@ export function RequestsView() {
 
     return result;
   }, [intents, searchQuery, statusFilter, sortField, sortOrder]);
+
+  const uniqueStatuses = React.useMemo(() => {
+    const statuses = new Set(intents?.map((i) => i.status) ?? []);
+    return Array.from(statuses);
+  }, [intents]);
+
+  // Early returns AFTER all hooks
+  if (org === undefined) {
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 animate-pulse text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Loading...</EmptyTitle>
+          <EmptyDescription>Loading your requests.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
+
+  if (org === null) {
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText className="h-6 w-6 text-muted-foreground" />
+          </EmptyMedia>
+          <EmptyTitle>Setting up workspace...</EmptyTitle>
+          <EmptyDescription>Creating your organization record.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -189,21 +221,51 @@ export function RequestsView() {
     }
   };
 
-  const uniqueStatuses = React.useMemo(() => {
-    const statuses = new Set(intents?.map((i) => i.status) ?? []);
-    return Array.from(statuses);
-  }, [intents]);
+  const handleBulkDeleteClick = () => {
+    if (selectedRows.size > 50) {
+      toast.error("Cannot delete more than 50 requests at once");
+      return;
+    }
+    setIsBulkDeleteOpen(true);
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    if (selectedRows.size === 0) return;
+
+    setIsDeleting(true);
+    try {
+      const result = await bulkDeleteIntents({
+        intentIds: Array.from(selectedRows) as Id<"paymentIntents">[],
+      });
+      setIsBulkDeleteOpen(false);
+      setSelectedRows(new Set());
+      toast.success(`${result.deleted} request${result.deleted !== 1 ? "s" : ""} deleted`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to delete requests");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleExport = () => {
+    if (!filteredIntents.length) {
+      toast.error("No requests to export");
+      return;
+    }
+    generateRequestsListPDF(filteredIntents);
+    toast.success("Export generated");
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex items-start justify-between">
         <div>
           <p className="text-sm text-muted-foreground">Requests</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">Payment requests</h1>
+          <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight">Payment requests</h1>
           <p className="mt-1 text-sm text-muted-foreground">Track and manage payment requests from your agents.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm">Export</Button>
+          <Button variant="outline" size="sm" onClick={handleExport}>Export</Button>
           <Button size="sm">New request</Button>
         </div>
       </div>
@@ -250,6 +312,31 @@ export function RequestsView() {
           {filteredIntents.length} of {intents?.length ?? 0} requests
         </div>
       </div>
+
+      {/* Bulk Actions Bar */}
+      {selectedRows.size > 0 && (
+        <div className="flex items-center justify-between rounded-lg border bg-muted/50 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <span className="text-sm font-medium">
+              {selectedRows.size} selected
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setSelectedRows(new Set())}
+            >
+              Clear selection
+            </Button>
+          </div>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={handleBulkDeleteClick}
+          >
+            Delete selected
+          </Button>
+        </div>
+      )}
 
       <div className="rounded-xl border overflow-hidden">
         <Table>
@@ -433,6 +520,35 @@ export function RequestsView() {
             </Button>
             <Button variant="destructive" onClick={handleDeleteConfirm}>
               Delete request
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Delete Dialog */}
+      <Dialog open={isBulkDeleteOpen} onOpenChange={setIsBulkDeleteOpen}>
+        <DialogContent className="sm:max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle>Delete {selectedRows.size} requests</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete {selectedRows.size} payment request{selectedRows.size !== 1 ? "s" : ""}?
+              This will release any associated budget holds. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button 
+              variant="outline" 
+              onClick={() => setIsBulkDeleteOpen(false)}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button 
+              variant="destructive" 
+              onClick={handleBulkDeleteConfirm}
+              disabled={isDeleting}
+            >
+              {isDeleting ? "Deleting..." : `Delete ${selectedRows.size} requests`}
             </Button>
           </DialogFooter>
         </DialogContent>

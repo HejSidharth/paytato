@@ -2,7 +2,7 @@ import { httpAction } from "../_generated/server";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { z } from "zod";
-import { verifyApiKey } from "../lib/crypto";
+import { authenticateAgent, errorResponse, jsonResponse } from "./agent_auth";
 
 const intentItemSchema = z.object({
   name: z.string().min(1),
@@ -15,6 +15,7 @@ const intentItemSchema = z.object({
 
 const intentSchema = z.object({
   intent_id: z.string().min(8),
+  run_id: z.string().min(8).optional(),
   items: z.array(intentItemSchema).min(1),
   total_amount_cents: z.number().int().positive(),
   currency: z.string().length(3),
@@ -39,63 +40,6 @@ const intentSchema = z.object({
   callback_url: z.string().url().optional(),
 });
 
-type AgentAuthResult = {
-  agentId: Id<"agents">;
-  orgId: Id<"organizations">;
-};
-
-function jsonResponse(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json",
-    },
-  });
-}
-
-function errorResponse(message: string, status = 400, details?: unknown) {
-  return jsonResponse({ error: message, details }, status);
-}
-
-function getBearerToken(request: Request) {
-  const header = request.headers.get("authorization");
-  if (!header) {
-    return null;
-  }
-  const [scheme, token] = header.split(" ");
-  if (!scheme || scheme.toLowerCase() !== "bearer" || !token) {
-    return null;
-  }
-  return token.trim();
-}
-
-async function authenticateAgent(
-  ctx: { runQuery: any },
-  request: Request,
-): Promise<AgentAuthResult | Response> {
-  const apiKey = getBearerToken(request);
-  if (!apiKey) {
-    return errorResponse("Missing bearer token", 401);
-  }
-
-  const apiKeyPrefix = apiKey.slice(0, 10);
-  const agent = await ctx.runQuery(internal.agents.getAgentByKeyPrefix, {
-    apiKeyPrefix,
-  });
-
-  if (!agent || !agent.isActive) {
-    return errorResponse("Invalid API key", 401);
-  }
-
-  if (!verifyApiKey(apiKey, agent.apiKeyHash)) {
-    return errorResponse("Invalid API key", 401);
-  }
-
-  return {
-    agentId: agent._id as Id<"agents">,
-    orgId: agent.orgId as Id<"organizations">,
-  };
-}
 
 export const submitIntent = httpAction(async (ctx, request) => {
   if (request.method !== "POST") {
@@ -136,6 +80,7 @@ export const submitIntent = httpAction(async (ctx, request) => {
     orgId,
     agentId,
     externalId: body.intent_id,
+    agentRunId: body.run_id,
     items,
     totalAmountCents: body.total_amount_cents,
     currency: body.currency.toUpperCase(),
@@ -199,5 +144,74 @@ export const getIntentStatus = httpAction(async (ctx, request) => {
     paymentLink: intent.paymentLink,
     createdAt: intent.createdAt,
     updatedAt: intent.updatedAt,
+  });
+});
+
+const acknowledgeSchema = z.object({
+  metadata: z.object({}).passthrough().optional(),
+});
+
+export const acknowledgeIntent = httpAction(async (ctx, request) => {
+  if (request.method !== "POST") {
+    return errorResponse("Method not allowed", 405);
+  }
+
+  const authResult = await authenticateAgent(ctx, request);
+  if (authResult instanceof Response) {
+    return authResult;
+  }
+
+  const url = new URL(request.url);
+  const prefix = "/api/v1/intents/";
+  const suffixes = ["/acknowledge", "/complete"];
+  const matchedSuffix = suffixes.find((suffix) => url.pathname.endsWith(suffix));
+
+  if (!url.pathname.startsWith(prefix) || !matchedSuffix) {
+    return errorResponse("Not found", 404);
+  }
+
+  const intentId = url.pathname.slice(prefix.length, -matchedSuffix.length) as Id<"paymentIntents">;
+  if (!intentId) {
+    return errorResponse("Intent ID required", 400);
+  }
+
+  // Verify the intent belongs to this agent
+  const intent = await ctx.runQuery(internal.intents.getIntentForAgent, {
+    intentId,
+    agentId: authResult.agentId,
+  });
+
+  if (!intent) {
+    return errorResponse("Intent not found", 404);
+  }
+
+  // Parse optional metadata
+  let metadata: unknown;
+  try {
+    const body = await request.json();
+    const parsed = acknowledgeSchema.safeParse(body);
+    if (parsed.success) {
+      metadata = parsed.data.metadata;
+    }
+  } catch {
+    // No body or invalid body is okay, metadata is optional
+  }
+
+  // Acknowledge the intent (idempotent)
+  const result = await ctx.runMutation(internal.intents.acknowledgeIntent, {
+    intentId,
+    metadata,
+  });
+
+  await ctx.runMutation((internal as any).agents.recordAgentRunComplete, {
+    agentId: authResult.agentId,
+    runId: intent.agentRunId,
+    intentId,
+  });
+
+  return jsonResponse({
+    intentId: result.intentId,
+    status: result.status,
+    spentAmountCents: result.spentAmountCents,
   });
 });

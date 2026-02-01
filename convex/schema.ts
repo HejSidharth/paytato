@@ -68,6 +68,23 @@ export default defineSchema({
     apiKeyPrefix: v.string(),
     isActive: v.boolean(),
     budgetId: v.optional(v.id("budgets")),
+    avatarUrl: v.optional(v.string()),
+    // Vault Protocol v1: X25519 public key for encrypted payment data
+    encryptionPublicKey: v.optional(v.string()),
+    // Agent run tracking
+    currentRunId: v.optional(v.string()),
+    currentRunStatus: v.optional(
+      v.union(
+        v.literal("started"),
+        v.literal("request_submitted"),
+        v.literal("completed"),
+      ),
+    ),
+    currentRunStartedAt: v.optional(v.number()),
+    currentRunRequestedAt: v.optional(v.number()),
+    currentRunCompletedAt: v.optional(v.number()),
+    currentRunIntentId: v.optional(v.id("paymentIntents")),
+    deletedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -82,6 +99,18 @@ export default defineSchema({
     currency: v.string(),
     spentAmountCents: v.number(),
     holdAmountCents: v.number(),
+    // Encrypted payment method (only Payfill can decrypt)
+    encryptedPaymentMethod: v.optional(
+      v.object({
+        version: v.literal("v1"),
+        algorithm: v.literal("X25519-XSalsa20-Poly1305"),
+        ephemeralPublicKey: v.string(),
+        nonce: v.string(),
+        ciphertext: v.string(),
+      })
+    ),
+    cardLast4: v.optional(v.string()),
+    cardBrand: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_org", ["orgId"]),
@@ -122,6 +151,7 @@ export default defineSchema({
     agentId: v.id("agents"),
     externalId: v.string(),
     status: paymentIntentStatus,
+    agentRunId: v.optional(v.string()),
     items: v.array(
       v.object({
         name: v.string(),
@@ -158,6 +188,11 @@ export default defineSchema({
       }),
     ),
     callbackUrl: v.optional(v.string()),
+    webhookDelivered: v.optional(v.boolean()),
+    webhookAttempts: v.optional(v.number()),
+    webhookError: v.optional(v.string()),
+    acknowledgedAt: v.optional(v.number()),
+    acknowledgmentMetadata: v.optional(v.any()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
